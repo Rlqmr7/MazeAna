@@ -12,18 +12,20 @@ const int SCREEN_H = STAGE_H * CHIP_SIZE;
 
 enum CellType { WALL, PATH, START, GOAL };
 int Map[STAGE_H][STAGE_W];
-int Dist[STAGE_H][STAGE_W]; // スタートからの距離（-1は未探索）
-
+int Dist[STAGE_H][STAGE_W];
 struct Pos { int x, y; };
-std::queue<Pos> SearchQue; // ダイクストラ用キュー
-bool GoalFound = false;
+Pos Parent[STAGE_H][STAGE_W]; // 最短ルート特定用：どのマスから来たか
+std::vector<Pos> Route;       // 最短ルートの座標リスト
 
-// 迷路生成（穴掘り法）
+std::queue<Pos> SearchQue;
+bool GoalFound = false;
+int PlayerRouteIdx = -1;      // 動くマスの現在のルート内インデックス
+int MoveCounter = 0;          // 移動速度調整用のカウンタ
+
 void CreateMaze(int x, int y) {
     int dx[] = { 0, 0, 1, -1 }, dy[] = { 1, -1, 0, 0 };
     int dir[] = { 0, 1, 2, 3 };
     for (int i = 0; i < 4; i++) std::swap(dir[i], dir[rand() % 4]);
-
     for (int i = 0; i < 4; i++) {
         int nx = x + dx[dir[i]] * 2, ny = y + dy[dir[i]] * 2;
         if (nx > 0 && nx < STAGE_W - 1 && ny > 0 && ny < STAGE_H - 1 && Map[ny][nx] == WALL) {
@@ -39,6 +41,7 @@ void InitSimulation() {
         for (int x = 0; x < STAGE_W; x++) {
             Map[y][x] = WALL;
             Dist[y][x] = -1;
+            Parent[y][x] = { -1, -1 };
         }
     }
     CreateMaze(1, 1);
@@ -49,6 +52,19 @@ void InitSimulation() {
     SearchQue.push({ 1, 1 });
     Dist[1][1] = 0;
     GoalFound = false;
+    Route.clear();
+    PlayerRouteIdx = -1;
+}
+
+// ゴールからスタートへ遡ってルートを作成
+void BuildRoute() {
+    Pos curr = { STAGE_W - 2, STAGE_H - 2 }; // ゴール地点
+    while (curr.x != -1) {
+        Route.push_back(curr);
+        curr = Parent[curr.y][curr.x];
+    }
+    std::reverse(Route.begin(), Route.end()); // スタート→ゴールの順にする
+    PlayerRouteIdx = 0;
 }
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
@@ -64,16 +80,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         if (CheckHitKey(KEY_INPUT_ESCAPE)) break;
         if (CheckHitKey(KEY_INPUT_R)) InitSimulation();
 
-        // --- ダイクストラ法 1ステップ更新 ---
+        // --- 探索フェーズ ---
         if (!SearchQue.empty() && !GoalFound) {
-            // 1フレームに数マス進めると視覚的にちょうど良い（1にするとゆっくり）
-            for (int step = 0; step < 1; step++) {
+            for (int step = 0; step < 5; step++) {
                 if (SearchQue.empty()) break;
                 Pos current = SearchQue.front();
                 SearchQue.pop();
 
                 if (Map[current.y][current.x] == GOAL) {
                     GoalFound = true;
+                    BuildRoute();
                     break;
                 }
 
@@ -82,38 +98,56 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
                     int nx = current.x + dx[i], ny = current.y + dy[i];
                     if (Map[ny][nx] != WALL && Dist[ny][nx] == -1) {
                         Dist[ny][nx] = Dist[current.y][current.x] + 1;
+                        Parent[ny][nx] = current; // 親を記録
                         SearchQue.push({ nx, ny });
                     }
                 }
             }
         }
 
-        // --- 描画処理 ---
+        // --- 移動アニメーションフェーズ ---
+        if (GoalFound && PlayerRouteIdx != -1 && PlayerRouteIdx < Route.size()) {
+            MoveCounter++;
+            if (MoveCounter > 20) { // 2フレームごとに1マス移動
+                PlayerRouteIdx++;
+                MoveCounter = 0;
+            }
+        }
+
+        // --- 描画 ---
         for (int y = 0; y < STAGE_H; y++) {
             for (int x = 0; x < STAGE_W; x++) {
-                unsigned int color;
-                switch (Map[y][x]) {
-                case WALL:  color = GetColor(139, 69, 19); break;
-                case START: color = GetColor(50, 205, 50); break;
-                case GOAL:  color = GetColor(255, 69, 0); break;
-                default:    color = GetColor(220, 220, 220); break;
-                }
+                unsigned int color = GetColor(139, 69, 19); // 壁
+                if (Map[y][x] != WALL) color = GetColor(220, 220, 220); // 通路
 
-                // 探索済みの道を薄い赤で塗る（スタートとゴール以外）
-                if (Dist[y][x] != -1 && Map[y][x] == PATH) {
-                    color = GetColor(255, 180, 180);
-                }
+                // 探索中/探索済みの色
+                if (Dist[y][x] != -1 && Map[y][x] == PATH) color = GetColor(255, 200, 200);
+
+                // スタートとゴール
+                if (Map[y][x] == START) color = GetColor(50, 205, 50);
+                if (Map[y][x] == GOAL) color = GetColor(255, 69, 0);
 
                 DrawBox(x * CHIP_SIZE, y * CHIP_SIZE, (x + 1) * CHIP_SIZE - 1, (y + 1) * CHIP_SIZE - 1, color, TRUE);
             }
         }
 
-        if (GoalFound) {
-            // 中央に大きくテキスト表示
+        // 最短ルートを細い線で描画
+        for (size_t i = 0; i < Route.size(); i++) {
+            DrawBox(Route[i].x * CHIP_SIZE + 4, Route[i].y * CHIP_SIZE + 4,
+                (Route[i].x + 1) * CHIP_SIZE - 5, (Route[i].y + 1) * CHIP_SIZE - 5,
+                GetColor(255, 255, 0), TRUE); // 黄色の細い道
+        }
+
+        // 動くマス（プレイヤー）
+        if (PlayerRouteIdx != -1 && PlayerRouteIdx < Route.size()) {
+            DrawBox(Route[PlayerRouteIdx].x * CHIP_SIZE, Route[PlayerRouteIdx].y * CHIP_SIZE,
+                (Route[PlayerRouteIdx].x + 1) * CHIP_SIZE - 1, (Route[PlayerRouteIdx].y + 1) * CHIP_SIZE - 1,
+                GetColor(0, 0, 0), TRUE); // 深い空色
+        }
+
+        if (GoalFound && PlayerRouteIdx >= Route.size() - 1) {
             SetFontSize(80);
-            DrawString(SCREEN_W / 2 - 100, SCREEN_H / 2 - 40, "GOAL!", GetColor(255, 255, 0));
-            SetFontSize(16); // 元に戻す
-            DrawString(10, 10, "Press 'R' to Restart", GetColor(0, 0, 0));
+            DrawString(SCREEN_W / 2 - 100, SCREEN_H / 2 - 40, "GOAL!", GetColor(255, 255, 255));
         }
 
         ScreenFlip();
